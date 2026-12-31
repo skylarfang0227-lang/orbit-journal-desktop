@@ -42,7 +42,8 @@ function applyTheme(value){
   }
 }
 applyTheme(state.theme)
-const localWeb=location.origin==='https://orbit.invalid'
+const engineMode=location.hostname==='127.0.0.1'
+const localWeb=engineMode||location.origin==='https://orbit.invalid'
 const snapshot=()=>JSON.stringify({notes:state.notes,tasks:state.tasks})
 // An initial read may span a suspend. Never block the entire desktop on disk I/O.
 let ready=!localWeb,writing=false,reading=false,conflict=false,delay,retry,last=snapshot(),noticeTimer
@@ -75,6 +76,7 @@ function save(){
   const changed=localWeb&&ready&&snapshot()!==last
   if(changed)state.diskPending=true
   if(!cache())warning('本地缓存不可用，请确认文件已保存')
+  if(ready)savePreferences()
   if(!localWeb||!ready||conflict||(!changed&&!state.diskPending))return
   clearTimeout(delay)
   delay=setTimeout(flush,220)
@@ -82,8 +84,8 @@ function save(){
 async function sendData(path,body){
   const req=requestSignal(path==='read'?3500:10000)
   try{
-  const response=await fetch('/'+path,{method:'POST',cache:'no-store',credentials:'omit',
-    headers:{'X-Orbit-Vault':vault,'X-Orbit-Data':'1','X-Orbit-Version':state.diskVersion||'empty','Content-Type':'application/json'},
+  const response=await fetch('./'+path,{method:'POST',cache:'no-store',credentials:'omit',
+    headers:{'X-Orbit-Vault':vault,'X-Orbit-Data':'1','X-Orbit-Version':(path==='update'?prefsVersion:state.diskVersion)||'empty','Content-Type':'application/json'},
     body,keepalive:!!body&&body.length<15000,signal:req.signal})
   if(response.status===412){changedFile();throw Error('different file')}
   if(response.status===409){
@@ -91,8 +93,8 @@ async function sendData(path,body){
     warning('本地文件已变更或格式异常，已停止覆盖。请保留当前页面并检查 所选的 Markdown 文件')
     throw Error('conflict')
   }
-  if(!response.ok||!response.headers.get('X-Orbit-Version'))throw Error('unavailable')
-  const data=path==='read'&&response.status===200?await response.json():null
+  if(!response.ok||!response.headers.get('X-Orbit-Version'))throw Error('unavailable '+response.status)
+  const data=(path==='read'||path==='prefs')&&response.status===200?await response.json():null
   return {status:response.status,version:response.headers.get('X-Orbit-Version'),data}
   }finally{req.done()}
 }
@@ -121,6 +123,11 @@ async function connect(){
   reading=true
   try{
     const response=await sendData('read')
+    const shared=await sendData('prefs')
+    prefsVersion=shared.version
+    if(Object.keys(shared.data).length){
+      Object.assign(state,shared.data);applyTheme(state.theme);lastStudy=-1;lastMinute='';lastPrefs=prefsSnapshot()
+    }
     const version=response.version
     if(response.status===200){
       const data=response.data
@@ -135,6 +142,7 @@ async function connect(){
     }else state.diskPending=true
     state.diskVersion=version
     ready=true
+    savePreferences()
     clearTimeout(retry)
     if(cache())warning('')
     refresh()
@@ -291,4 +299,31 @@ function navIcon(action,name,title){
 function soundIcon(){navIcon('sound',state.sound?'sound':'mute',(state.sound?'关闭':'开启')+'计时结束提示音')}
 function refresh(){
   plans();timerUI();stats();soundIcon();sky.motion(state.motion);tick()
+}
+
+let prefsVersion='empty',lastPrefs='',prefsWriting=false,prefsRetry
+function prefsSnapshot(){
+  const {theme,covered,sound,motion,log,timer,durations}=state
+  return JSON.stringify({theme,covered,sound,motion,log,timer,durations})
+}
+async function savePreferences(){
+  if(!localWeb||!ready||conflict||prefsWriting||lastPrefs===prefsSnapshot())return
+  clearTimeout(prefsRetry)
+  prefsWriting=true
+  const value=prefsSnapshot()
+  try{
+    const response=await sendData('update',value)
+    prefsVersion=response.version
+    lastPrefs=value
+    if(!state.diskPending&&!conflict)warning('')
+  }catch{
+    if(!conflict){
+      warning('专注记录和设置尚未同步，请稍候')
+      prefsRetry=setTimeout(savePreferences,2500)
+    }
+  }finally{prefsWriting=false}
+  if(lastPrefs===value&&lastPrefs!==prefsSnapshot())savePreferences()
+}
+function safeToSwitch(){
+  return ready&&!conflict&&!editor&&!draft&&!$('inlinePlan')&&!writing&&!state.diskPending&&!prefsWriting&&lastPrefs===prefsSnapshot()
 }

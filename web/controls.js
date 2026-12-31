@@ -91,7 +91,7 @@ async function nativeEdit(target,plan){
   const send=async action=>{
     const req=requestSignal(action==='open'||action==='poll'?6000:2000)
     try{
-    const response=await fetch('/compose',{method:'POST',cache:'no-store',credentials:'omit',signal:req.signal,
+    const response=await fetch('./compose',{method:'POST',cache:'no-store',credentials:'omit',signal:req.signal,
     body:action==='open'?value:undefined,
     headers:{'X-Orbit-Vault':vault,'X-Orbit-Action':action,'X-Orbit-Key':token,'X-Orbit-Field':field,'X-Orbit-Theme':state.theme,'X-Orbit-Rect':area,'X-Orbit-Seen':String(seen)}})
     if(response.status===412){changedFile();throw Error('lost')}
@@ -438,4 +438,25 @@ function changedFile(){
   if(state.diskPending||editor||draft||$('inlinePlan')){
     warning('已切换文件，当前更改未写入新文件。请切回原文件再继续。')
   }else location.reload()
+}
+
+if(engineMode){
+  let holding=false,checking=false
+  async function pulse(){
+    if(checking)return
+    checking=true
+    try{
+      const r=await fetch('./pulse',{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(2500),
+        headers:{'X-Orbit-Vault':vault,'X-Orbit-Safe':holding&&safeToSwitch()?'yes':'no'}})
+      if(r.status===412){changedFile();return}
+      if(!r.ok)throw Error()
+      const hold=await r.text()==='hold'
+      if(!hold&&holding){location.reload();return}
+      if(hold&&safeToSwitch()){holding=true;document.body.inert=true}
+    }catch{
+      if(holding){document.body.style.visibility='hidden';sky.pause(true)}
+      else if(safeToSwitch()){holding=true;document.body.inert=true;warning('请启动 Orbit Journal')}
+    }finally{checking=false}
+  }
+  pulse();setInterval(pulse,600)
 }
