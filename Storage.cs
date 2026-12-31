@@ -20,6 +20,13 @@ partial class OrbitHost {
             return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");
         }
     }
+    static bool ValidPrefs(byte[] bytes){
+        if(bytes.Length>1024*1024)return false;
+        try{
+            var map=new System.Web.Script.Serialization.JavaScriptSerializer{RecursionLimit=6}.DeserializeObject(Encoding.UTF8.GetString(bytes)) as Dictionary<string,object>;
+            return map!=null&&map.Keys.All(k=>new[]{"theme","covered","sound","motion","log","timer","durations"}.Contains(k));
+        }catch(Exception){return false;}
+    }
     static bool Valid(byte[] bytes){
         try{
             var json=new System.Web.Script.Serialization.JavaScriptSerializer {MaxJsonLength=MaxData,RecursionLimit=12};
@@ -46,7 +53,7 @@ partial class OrbitHost {
             return true;
         }catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}
     }
-    static string Transfer(Stream stream,Dictionary<string,string> lines,bool write,out byte[] body,out string revision){
+    static string Transfer(Stream stream,Dictionary<string,string> lines,bool write,out byte[] body,out string revision,bool prefs=false){
         body=new byte[0];revision="";
         if(Header(lines,"Origin")!=Origin || Header(lines,"X-Orbit-Data")!="1" ||
            lines.ContainsKey("Transfer-Encoding"))return "403 Forbidden";
@@ -58,31 +65,33 @@ partial class OrbitHost {
             if(n<=0)return "400 Bad Request";
             pos+=n;
         }
-        if(write&&!Valid(data))return "400 Bad Request";
+        if(write&&!(prefs?ValidPrefs(data):Valid(data)))return "400 Bad Request";
         lock(DataLock){
             if(Header(lines,"X-Orbit-Vault")!=Vault)return "412 Precondition Failed";
-            var info=new FileInfo(Store);
-            if(!info.Exists)return "409 Conflict";
+            string target=prefs?Path.Combine(RootDir,Vault+".json"):Store;
+            var info=new FileInfo(target);
+            if(!prefs&&!info.Exists)return "409 Conflict";
             if(info.Exists&&(info.Length==0||info.Length>MaxData||info.Attributes.HasFlag(FileAttributes.ReparsePoint)))return "409 Conflict";
-            var old=info.Exists?File.ReadAllBytes(Store):new byte[0];
+            var old=info.Exists?File.ReadAllBytes(target):new byte[0];
             revision=Revision(old);
             if(!write){
+                if(prefs){body=info.Exists?old:Encoding.UTF8.GetBytes("{}");return ValidPrefs(body)?"200 OK":"409 Conflict";}
                 if(!IsJournal(old))return "409 Conflict";
                 try{body=Markdown.Decode(old);}catch(FormatException){return "409 Conflict";}catch(ArgumentException){return "409 Conflict";}
                 if(!Valid(body)){body=new byte[0];return "409 Conflict";}
                 return "200 OK";
             }
-            data=Markdown.Encode(data);
+            if(!prefs)data=Markdown.Encode(data);
             if(data.Length>MaxData)return "413 Payload Too Large";
             if(old.SequenceEqual(data))return "200 OK";
             if(revision!=Header(lines,"X-Orbit-Version"))return "409 Conflict";
-            string tmp=Store+"."+Guid.NewGuid().ToString("N")+".tmp";
+            string tmp=Path.Combine(Path.GetDirectoryName(target),Path.GetRandomFileName());
             try{
                 using(var file=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                     file.Write(data,0,data.Length);file.Flush(true);
                 }
-                if(info.Exists)File.Replace(tmp,Store,null);
-                else File.Move(tmp,Store);
+                if(info.Exists)File.Replace(tmp,target,null);
+                else File.Move(tmp,target);
             }finally{if(File.Exists(tmp))File.Delete(tmp);}
             revision=Revision(data);
             return "200 OK";

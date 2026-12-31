@@ -13,24 +13,30 @@ partial class OrbitHost {
     static bool closing;
     static string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     static async Task<bool> Safe(){
+        if(engine)return await FreezeEngine();
         if(web==null)return true;
-        try{return await web.ExecuteScriptAsync("typeof ready!=='undefined' && ready && !editor && !draft && !$('inlinePlan') && !writing && !state.diskPending")== "true";}
+        try{return await web.ExecuteScriptAsync("typeof safeToSwitch==='function' && safeToSwitch()")== "true";}
         catch{return false;}
     }
     static async void Quit(bool restart){
-        if(closing)return;
+        if(closing||switching)return;
         bool safe=await Safe();
-        if(!safe&&MessageBox.Show("可能还有未保存的内容。仍要退出吗？",Title,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(!safe&&MessageBox.Show("可能还有未保存的内容。仍要退出吗？",Title,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){freeze=false;return;}
         closing=true;
         if(restart)Application.Restart();else Application.Exit();
     }
     static void Tray(){
         tray=new NotifyIcon{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath),Text=Title,Visible=true};
         var menu=new ContextMenuStrip();
+        standalone=new ToolStripMenuItem("独立模式 · WebView2",null,async delegate{await ChangeMode(false,false,false);});
+        wallEngine=new ToolStripMenuItem("Wallpaper Engine 模式",null,async delegate{await ChangeMode(true,false,false);});
+        apply=new ToolStripMenuItem("应用到 Wallpaper Engine…",null,delegate{ApplyEngine();});
+        copy=new ToolStripMenuItem("复制本机壁纸地址",null,delegate{CopyEngine();});
+        menu.Items.AddRange(new ToolStripItem[]{standalone,wallEngine,apply,copy,new ToolStripSeparator()});
         menu.Items.Add("打开保存位置",null,delegate{System.Diagnostics.Process.Start("explorer.exe","/select,\""+Store+"\"");});
         menu.Items.Add("选择手账文件…",null,async delegate{
             if(!await Safe()){Error("请先结束编辑，等待保存完成。");return;}
-            if(Choose())web.Reload();
+            try{if(Choose()&&!engine)web.Reload();}finally{freeze=false;}
         });
         var startup=new ToolStripMenuItem("登录时启动");
         using(var key=Registry.CurrentUser.OpenSubKey(RunKey))startup.Checked=key!=null&&key.GetValue("OrbitJournalDesktop")!=null;
@@ -41,15 +47,16 @@ partial class OrbitHost {
                 startup.Checked=!startup.Checked;
             }}catch(Exception ex){Error(ex.Message);}
         };menu.Items.Add(startup);
-        if(desktop)menu.Items.Add("切换到窗口模式",null,async delegate{
+        windowMode=new ToolStripMenuItem("切换到窗口模式",null,async delegate{
             if(!await Safe()){Error("请先结束编辑，等待保存完成。");return;}
             desktop=false;window.Show();controller.ParentWindow=window.Handle;ResizeView();
-            if(IsWindow(surface))DestroyWindow(surface);surface=IntPtr.Zero;web.Navigate(Origin+"/?window");
+            if(IsWindow(surface))DestroyWindow(surface);surface=IntPtr.Zero;web.Navigate(Origin+"/?window");MenuState();
         });
+        menu.Items.Add(windowMode);MenuState();
         menu.Items.Add("重新启动",null,delegate{Quit(true);});
         menu.Items.Add("退出",null,delegate{Quit(false);});
         tray.ContextMenuStrip=menu;
-        tray.DoubleClick+=delegate{if(!desktop){window.Show();window.WindowState=FormWindowState.Normal;window.Activate();}else menu.Show(Cursor.Position);};
+        tray.DoubleClick+=delegate{if(!desktop&&!engine){window.Show();window.WindowState=FormWindowState.Normal;window.Activate();}else menu.Show(Cursor.Position);};
     }
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
@@ -62,7 +69,7 @@ partial class OrbitHost {
             try{
                 if(File.Exists(Config))try{UseFile(File.ReadAllText(Config),false);}catch(Exception ex){Error(ex.Message);}
                 if(Store==null&&!Choose())return 0;
-                desktop=!Array.Exists(args,a=>a=="--window")&&Attach();
+                bool preview=Array.Exists(args,a=>a=="--window");
                 window=new Form{Text=Title+" · 窗口模式",BackColor=Color.Black,StartPosition=FormStartPosition.CenterScreen,Size=new Size(1120,740),MinimumSize=new Size(700,500)};
                 window.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
                 window.Resize+=delegate{ResizeView();};
@@ -71,26 +78,17 @@ partial class OrbitHost {
                 var mouse=new Timer{Interval=24};
                 mouse.Tick+=MouseTick;
                 var health=new Timer{Interval=3000};
-                health.Tick+=delegate{
-                    if(desktop&&(!IsWindow(surface)||Screen.PrimaryScreen.Bounds!=bounds||OtherWallpaper())){
-                        health.Stop();mouse.Stop();
-                        Error("桌面环境已变化，Orbit Journal 将退出。可从开始菜单重新打开。");
-                        Quit(false);
-                    }
-                };
+                health.Tick+=Watch;
                 var launch=new Timer{Interval=10};
                 launch.Tick+=async delegate{
                     launch.Stop();
-                    try{
-                        if(!desktop)window.Show();
-                        await StartView(desktop?surface:window.Handle);
-                        if(desktop){mouse.Start();health.Start();}
-                        else {tray.BalloonTipTitle=Title;tray.BalloonTipText="当前使用窗口模式。请退出其他动态壁纸后再重新启动。";tray.ShowBalloonTip(5000);}
-                    }catch(Exception ex){Error("无法加载 WebView2，请检查 Microsoft Edge WebView2 Runtime。\n"+ex.Message);closing=true;Application.Exit();}
+                    await ChangeMode(!preview&&EngineMode,true,preview);
+                    mouse.Start();health.Start();
                 };
                 launch.Start();Application.Run();
             }catch(Exception ex){Error(ex.Message);return 1;}
             finally{
+                if(engine)StopEngine();
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
                 if(controller!=null)controller.Close();
                 if(surface!=IntPtr.Zero&&IsWindow(surface))DestroyWindow(surface);

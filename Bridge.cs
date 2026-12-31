@@ -37,8 +37,8 @@ partial class OrbitHost {
             }
             buffer.Position=0;
             string path=uri.AbsolutePath;
-            if(path=="/read"||path=="/save"){
-                status=Transfer(buffer,headers,path=="/save",out body,out version);
+            if(path=="/read"||path=="/save"||path=="/prefs"||path=="/update"){
+                status=Transfer(buffer,headers,path=="/save"||path=="/update",out body,out version,path=="/prefs"||path=="/update");
             }else if(path=="/compose"&&desktop){
                 string key=Header(headers,"X-Orbit-Key"),action=Header(headers,"X-Orbit-Action"),field=Header(headers,"X-Orbit-Field");
                 int seen;

@@ -7,7 +7,7 @@ using System.Reflection;
 using Microsoft.Win32;
 using System.Threading;
 [assembly: AssemblyTitle("Orbit Journal Setup")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 class Setup {
     const string Title="Orbit Journal";
     const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\OrbitJournalDesktop";
@@ -16,6 +16,25 @@ class Setup {
     static string link=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"Orbit Journal.lnk");
     static string[] files={"OrbitJournal.exe","Microsoft.Web.WebView2.Core.dll","WebView2Loader.dll","WebView2-NOTICE.txt"};
     static string Local(string name){return Path.Combine(folder,name);}
+    static bool EngineInstalled(){
+        try{
+            if(Process.GetProcessesByName("wallpaper64").Length>0||Process.GetProcessesByName("wallpaper32").Length>0)return true;
+            var paths=new System.Collections.Generic.List<string>();
+            foreach(string key in new[]{@"HKEY_CURRENT_USER\Software\Valve\Steam",@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam"}){
+                string root=Registry.GetValue(key,"SteamPath",null) as string??Registry.GetValue(key,"InstallPath",null) as string;
+                if(String.IsNullOrEmpty(root)||!Path.IsPathRooted(root)||root.StartsWith(@"\\"))continue;
+                paths.Add(root);
+                string libraries=Path.Combine(root,"steamapps","libraryfolders.vdf");
+                if(File.Exists(libraries))foreach(string line in File.ReadLines(libraries)){
+                    string[] pair=line.Split('"');
+                    if(pair.Length>=5&&pair[1]=="path"&&pair[3].Length>2&&pair[3][1]==':')paths.Add(pair[3].Replace(@"\\",@"\"));
+                }
+            }
+            foreach(string folder in paths)foreach(string exe in new[]{"wallpaper32.exe","wallpaper64.exe"})
+                if(File.Exists(Path.Combine(folder,"steamapps","common","wallpaper_engine",exe)))return true;
+        }catch(Exception){}
+        return false;
+    }
     static void Extract(string dir){
         Directory.CreateDirectory(dir);
         foreach(string file in files){
@@ -44,7 +63,7 @@ class Setup {
         dynamic shortcut=shell.CreateShortcut(link);
         shortcut.TargetPath=Local(files[0]);shortcut.WorkingDirectory=folder;shortcut.Save();
         using(var k=Registry.CurrentUser.CreateSubKey(Key)){
-            k.SetValue("DisplayName",Title);k.SetValue("DisplayVersion","1.0.0");
+            k.SetValue("DisplayName",Title);k.SetValue("DisplayVersion","1.1.0");
             k.SetValue("DisplayIcon",Local(files[0]));k.SetValue("InstallLocation",folder);
             k.SetValue("UninstallString","\""+Local("Uninstall.exe")+"\" --uninstall");
             k.SetValue("NoModify",1);k.SetValue("NoRepair",1);
@@ -85,19 +104,26 @@ class Setup {
             using(var gate=new Mutex(false,@"Local\OrbitJournalDesktop-v1",out free)){
                 if(!free){MessageBox.Show("请先从系统托盘退出 Orbit Journal。",Title);return 1;}
                 if(args.Length==1&&args[0]=="--uninstall"){Uninstall();return 0;}
-                using(var f=new Form{Text=Title,Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath),ClientSize=new Size(494,258),StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Color.FromArgb(20,22,28),ForeColor=Color.White,Font=new Font("Microsoft YaHei UI",10),AutoScaleMode=AutoScaleMode.Dpi}){
+                using(var f=new Form{Text=Title,Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath),ClientSize=new Size(510,350),StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Color.FromArgb(20,22,28),ForeColor=Color.White,Font=new Font("Microsoft YaHei UI",10),AutoScaleMode=AutoScaleMode.Dpi}){
                     f.Controls.Add(new Label{Text=Title,Font=new Font("Segoe UI",24),Bounds=new Rectangle(26,18,420,58)});
                     f.Controls.Add(new Label{Text="月球动态壁纸  /  每日计划  /  手账  /  番茄钟\n首次打开时，请选择手账的保存位置。",Bounds=new Rectangle(30,86,445,60)});
-                    var check=new CheckBox{Text="登录时启动",Bounds=new Rectangle(30,153,280,30)};
+                    var mode=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OrbitJournalDesktop","mode.txt");
+                    bool preferEngine=File.Exists(mode)&&File.ReadAllText(mode).Trim()=="engine";
+                    var standalone=new RadioButton{Text="独立模式 · WebView2",Checked=!preferEngine,Bounds=new Rectangle(30,143,440,30)};
+                    var engine=new RadioButton{Text=EngineInstalled()?"Wallpaper Engine 模式（已检测到）":"Wallpaper Engine 模式（未检测到，请先安装）",Checked=preferEngine,Bounds=new Rectangle(30,180,455,30)};
+                    f.Controls.Add(standalone);f.Controls.Add(engine);
+                    var check=new CheckBox{Text="登录时启动",Bounds=new Rectangle(30,233,280,30)};
                     using(var k=Registry.CurrentUser.OpenSubKey(Run))check.Checked=k!=null&&k.GetValue("OrbitJournalDesktop")!=null;
                     f.Controls.Add(check);
-                    var ok=new Button{Text="安装并打开",Bounds=new Rectangle(320,195,142,40),DialogResult=DialogResult.OK,BackColor=Color.White,ForeColor=Color.Black,FlatStyle=FlatStyle.Flat};
+                    var ok=new Button{Text="安装并打开",Bounds=new Rectangle(330,283,142,40),DialogResult=DialogResult.OK,BackColor=Color.White,ForeColor=Color.Black,FlatStyle=FlatStyle.Flat};
                     f.Controls.Add(ok);f.AcceptButton=ok;
                     if(f.ShowDialog()!=DialogResult.OK)return 0;
                     Install(check.Checked);
+                    Directory.CreateDirectory(Path.GetDirectoryName(mode));
+                    File.WriteAllText(mode,engine.Checked?"engine":"webview");
                 }
             }
-            Process.Start(Local(files[0]));return 0;
+            Process.Start(Local(files[0]),"--installed");return 0;
         }catch(Exception ex){MessageBox.Show(ex.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);return 1;}
     }
 }
